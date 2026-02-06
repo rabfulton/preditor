@@ -1,7 +1,7 @@
 # preditor
 
 `preditor` is a minimal GTK3 image previewer in plain C with lightweight editing tools.
-It keeps the UI out of the way: no toolbar, fast keyboard and mouse workflows, and a focused right-click menu.
+It keeps the UI out of the way: no toolbar, fast keyboard and mouse workflows, and a focused right-click menu. The most basic common image edits such as rotating and flipping are just a keypress away. Croping is a simple drag to select and `enter` to save the result.
 
 ![Preditor screenshot](screenshots/screenshot.png)
 
