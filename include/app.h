@@ -21,14 +21,10 @@ typedef enum {
 } SelectionDragMode;
 
 typedef enum {
-    ACTION_ZOOM_IN_EQUAL = 0,
-    ACTION_ZOOM_IN_PLUS,
-    ACTION_ZOOM_OUT_MINUS,
-    ACTION_ZOOM_OUT_UNDERSCORE,
+    ACTION_ZOOM_IN = 0,
+    ACTION_ZOOM_OUT,
     ACTION_ZOOM_100,
-    ACTION_PREV_LEFT,
     ACTION_PREV_P,
-    ACTION_NEXT_RIGHT,
     ACTION_NEXT_N,
     ACTION_ROTATE,
     ACTION_FLIP_H,
@@ -80,6 +76,8 @@ typedef struct {
     gdouble render_offset_y;
     gint render_target_w;
     gint render_target_h;
+    gdouble view_pan_x;
+    gdouble view_pan_y;
 
     gboolean selection_active;
     gint selection_x;

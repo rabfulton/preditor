@@ -13,6 +13,8 @@ static gboolean refresh_image_list(AppState *app, const gchar *dir_path, const g
 static void export_with_dialog(AppState *app);
 static void save_overwrite_current(AppState *app);
 static void show_error_dialog(AppState *app, const gchar *message);
+static void zoom_at_pointer(AppState *app, GtkWidget *widget, gdouble factor, gdouble pointer_x, gdouble pointer_y);
+static void clamp_pan_for_zoom(AppState *app, GtkWidget *widget, gdouble zoom);
 
 typedef struct {
     const gchar *id;
@@ -21,14 +23,10 @@ typedef struct {
 } ActionSpec;
 
 static const ActionSpec ACTION_SPECS[ACTION_COUNT] = {
-    [ACTION_ZOOM_IN_EQUAL] = {"zoom_in_equal", "Zoom In (=)", "equal"},
-    [ACTION_ZOOM_IN_PLUS] = {"zoom_in_plus", "Zoom In (+)", "<Shift>equal"},
-    [ACTION_ZOOM_OUT_MINUS] = {"zoom_out_minus", "Zoom Out (-)", "minus"},
-    [ACTION_ZOOM_OUT_UNDERSCORE] = {"zoom_out_underscore", "Zoom Out (_)", "<Shift>minus"},
+    [ACTION_ZOOM_IN] = {"zoom_in", "Zoom In (= / KP +)", "equal"},
+    [ACTION_ZOOM_OUT] = {"zoom_out", "Zoom Out (- / KP -)", "minus"},
     [ACTION_ZOOM_100] = {"zoom_100", "Zoom 100%", "0"},
-    [ACTION_PREV_LEFT] = {"prev_left", "Previous (Left)", "Left"},
     [ACTION_PREV_P] = {"prev_p", "Previous (P)", "p"},
-    [ACTION_NEXT_RIGHT] = {"next_right", "Next (Right)", "Right"},
     [ACTION_NEXT_N] = {"next_n", "Next (N)", "n"},
     [ACTION_ROTATE] = {"rotate", "Rotate 90", "r"},
     [ACTION_FLIP_H] = {"flip_h", "Flip Horizontal", "h"},
@@ -205,7 +203,7 @@ static void on_dir_changed(GFileMonitor *monitor,
     }
 }
 
-static gboolean keybind_matches_event(const gchar *accel, const GdkEventKey *event) {
+static gboolean keybind_matches_event(AppAction action, const gchar *accel, const GdkEventKey *event) {
     guint key = 0;
     GdkModifierType mods = 0;
     GdkModifierType state;
@@ -220,31 +218,38 @@ static gboolean keybind_matches_event(const gchar *accel, const GdkEventKey *eve
     }
 
     state = event->state & gtk_accelerator_get_default_mod_mask();
-    return gdk_keyval_to_lower(event->keyval) == gdk_keyval_to_lower(key) && state == mods;
+    if (gdk_keyval_to_lower(event->keyval) == gdk_keyval_to_lower(key) && state == mods) {
+        return TRUE;
+    }
+
+    if (action == ACTION_ZOOM_IN && mods == 0 && key == GDK_KEY_equal) {
+        return event->keyval == GDK_KEY_plus || event->keyval == GDK_KEY_KP_Add;
+    }
+    if (action == ACTION_ZOOM_OUT && mods == 0 && key == GDK_KEY_minus) {
+        return event->keyval == GDK_KEY_underscore || event->keyval == GDK_KEY_KP_Subtract;
+    }
+
+    return FALSE;
 }
 
 static gboolean perform_action(AppState *app, AppAction action) {
     GError *error = NULL;
     switch (action) {
-    case ACTION_ZOOM_IN_EQUAL:
-    case ACTION_ZOOM_IN_PLUS:
+    case ACTION_ZOOM_IN:
         app_zoom_in(app);
         return TRUE;
-    case ACTION_ZOOM_OUT_MINUS:
-    case ACTION_ZOOM_OUT_UNDERSCORE:
+    case ACTION_ZOOM_OUT:
         app_zoom_out(app);
         return TRUE;
     case ACTION_ZOOM_100:
         app_zoom_100(app);
         return TRUE;
-    case ACTION_PREV_LEFT:
     case ACTION_PREV_P:
         if (!app_open_relative(app, -1, &error) && error != NULL) {
             g_printerr("Previous image failed: %s\n", error->message);
             g_error_free(error);
         }
         return TRUE;
-    case ACTION_NEXT_RIGHT:
     case ACTION_NEXT_N:
         if (!app_open_relative(app, 1, &error) && error != NULL) {
             g_printerr("Next image failed: %s\n", error->message);
@@ -795,6 +800,8 @@ static void apply_open_policy(AppState *app, gboolean initial, gboolean center_a
     }
 
     clear_scaled(app);
+    app->view_pan_x = 0.0;
+    app->view_pan_y = 0.0;
     gtk_widget_queue_draw(app->drawing_area);
 }
 
@@ -1136,6 +1143,8 @@ void app_state_init(AppState *app) {
     app->render_offset_y = 0.0;
     app->render_target_w = 0;
     app->render_target_h = 0;
+    app->view_pan_x = 0.0;
+    app->view_pan_y = 0.0;
     app->selection_active = FALSE;
     app->selection_x = 0;
     app->selection_y = 0;
@@ -1283,13 +1292,108 @@ void app_zoom_100(AppState *app) {
     app->zoom_mode = ZOOM_MODE_MANUAL;
     app->zoom = 1.0;
     clear_scaled(app);
+    app->view_pan_x = 0.0;
+    app->view_pan_y = 0.0;
     gtk_widget_queue_draw(app->drawing_area);
 }
 
 void app_zoom_fit(AppState *app) {
     app->zoom_mode = ZOOM_MODE_FIT;
     clear_scaled(app);
+    app->view_pan_x = 0.0;
+    app->view_pan_y = 0.0;
     gtk_widget_queue_draw(app->drawing_area);
+}
+
+static void zoom_at_pointer(AppState *app, GtkWidget *widget, gdouble factor, gdouble pointer_x, gdouble pointer_y) {
+    if (app->image == NULL || widget == NULL) {
+        return;
+    }
+
+    gint alloc_w = gtk_widget_get_allocated_width(widget);
+    gint alloc_h = gtk_widget_get_allocated_height(widget);
+    gint image_w = gdk_pixbuf_get_width(app->image);
+    gint image_h = gdk_pixbuf_get_height(app->image);
+    gdouble old_zoom = app->zoom_mode == ZOOM_MODE_FIT
+        ? get_fit_zoom_for_size(alloc_w, alloc_h, image_w, image_h)
+        : app->zoom;
+
+    if (old_zoom <= 0.0) {
+        old_zoom = 1.0;
+    }
+
+    gdouble old_target_w = image_w * old_zoom;
+    gdouble old_target_h = image_h * old_zoom;
+    gdouble old_offset_x = (alloc_w - old_target_w) / 2.0 + app->view_pan_x;
+    gdouble old_offset_y = (alloc_h - old_target_h) / 2.0 + app->view_pan_y;
+    gdouble image_x = (pointer_x - old_offset_x) / old_zoom;
+    gdouble image_y = (pointer_y - old_offset_y) / old_zoom;
+
+    if (image_x < 0.0) {
+        image_x = 0.0;
+    } else if (image_x > image_w) {
+        image_x = image_w;
+    }
+    if (image_y < 0.0) {
+        image_y = 0.0;
+    } else if (image_y > image_h) {
+        image_y = image_h;
+    }
+
+    gdouble new_zoom = old_zoom * factor;
+    if (new_zoom < MIN_ZOOM) {
+        new_zoom = MIN_ZOOM;
+    } else if (new_zoom > MAX_ZOOM) {
+        new_zoom = MAX_ZOOM;
+    }
+
+    app->zoom_mode = ZOOM_MODE_MANUAL;
+    app->zoom = new_zoom;
+
+    gdouble new_target_w = image_w * new_zoom;
+    gdouble new_target_h = image_h * new_zoom;
+    gdouble new_center_x = (alloc_w - new_target_w) / 2.0;
+    gdouble new_center_y = (alloc_h - new_target_h) / 2.0;
+    gdouble new_offset_x = pointer_x - image_x * new_zoom;
+    gdouble new_offset_y = pointer_y - image_y * new_zoom;
+
+    app->view_pan_x = new_offset_x - new_center_x;
+    app->view_pan_y = new_offset_y - new_center_y;
+    clamp_pan_for_zoom(app, widget, new_zoom);
+
+    clear_scaled(app);
+    gtk_widget_queue_draw(app->drawing_area);
+}
+
+static void clamp_pan_for_zoom(AppState *app, GtkWidget *widget, gdouble zoom) {
+    if (app->image == NULL || widget == NULL) {
+        return;
+    }
+
+    gint alloc_w = gtk_widget_get_allocated_width(widget);
+    gint alloc_h = gtk_widget_get_allocated_height(widget);
+    gint image_w = gdk_pixbuf_get_width(app->image);
+    gint image_h = gdk_pixbuf_get_height(app->image);
+    gdouble target_w = image_w * zoom;
+    gdouble target_h = image_h * zoom;
+
+    if (target_w <= alloc_w) {
+        app->view_pan_x = 0.0;
+    } else {
+        gdouble center_x = (alloc_w - target_w) / 2.0;
+        gdouble min_pan_x = center_x;
+        gdouble max_pan_x = -center_x;
+        app->view_pan_x = CLAMP(app->view_pan_x, min_pan_x, max_pan_x);
+    }
+
+    if (target_h <= alloc_h) {
+        app->view_pan_y = 0.0;
+    } else {
+        gdouble center_y = (alloc_h - target_h) / 2.0;
+        gdouble min_pan_y = center_y;
+        gdouble max_pan_y = -center_y;
+        app->view_pan_y = CLAMP(app->view_pan_y, min_pan_y, max_pan_y);
+    }
 }
 
 void app_show_settings_dialog(AppState *app) {
@@ -1479,8 +1583,8 @@ gboolean app_on_draw(GtkWidget *widget, cairo_t *cr, gpointer user_data) {
         return FALSE;
     }
 
-    gdouble x = (alloc_w - target_w) / 2.0;
-    gdouble y = (alloc_h - target_h) / 2.0;
+    gdouble x = (alloc_w - target_w) / 2.0 + app->view_pan_x;
+    gdouble y = (alloc_h - target_h) / 2.0 + app->view_pan_y;
     app->render_zoom = zoom;
     app->render_offset_x = x;
     app->render_offset_y = y;
@@ -1510,13 +1614,12 @@ gboolean app_on_draw(GtkWidget *widget, cairo_t *cr, gpointer user_data) {
 }
 
 gboolean app_on_scroll(GtkWidget *widget, GdkEventScroll *event, gpointer user_data) {
-    (void)widget;
     AppState *app = user_data;
 
     if (event->direction == GDK_SCROLL_UP) {
-        app_zoom_in(app);
+        zoom_at_pointer(app, widget, ZOOM_STEP, event->x, event->y);
     } else if (event->direction == GDK_SCROLL_DOWN) {
-        app_zoom_out(app);
+        zoom_at_pointer(app, widget, 1.0 / ZOOM_STEP, event->x, event->y);
     }
 
     return TRUE;
@@ -1630,8 +1733,16 @@ gboolean app_on_motion_notify(GtkWidget *widget, GdkEventMotion *event, gpointer
 gboolean app_on_key_press(GtkWidget *widget, GdkEventKey *event, gpointer user_data) {
     (void)widget;
     AppState *app = user_data;
+
+    if (event->keyval == GDK_KEY_Left) {
+        return perform_action(app, ACTION_PREV_P);
+    }
+    if (event->keyval == GDK_KEY_Right) {
+        return perform_action(app, ACTION_NEXT_N);
+    }
+
     for (gint action = 0; action < ACTION_COUNT; action++) {
-        if (keybind_matches_event(app->keybinds[action], event)) {
+        if (keybind_matches_event((AppAction)action, app->keybinds[action], event)) {
             return perform_action(app, (AppAction)action);
         }
     }
