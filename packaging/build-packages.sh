@@ -23,11 +23,10 @@ if [[ -z "${ARCH_DEB}" ]]; then
 fi
 
 rm -rf "${DIST_DIR}" "${STAGE_DIR}"
-mkdir -p "${DIST_DIR}" "${STAGE_DIR}/usr/bin" "${STAGE_DIR}/usr/share/doc/${PKGNAME}"
+mkdir -p "${DIST_DIR}"
 
 make -C "${ROOT_DIR}" release
-install -m755 "${ROOT_DIR}/preditor" "${STAGE_DIR}/usr/bin/preditor"
-install -m644 "${ROOT_DIR}/README.md" "${STAGE_DIR}/usr/share/doc/${PKGNAME}/README.md"
+make -C "${ROOT_DIR}" DESTDIR="${STAGE_DIR}" PREFIX=/usr install
 
 DESCRIPTION="Ultra-minimal GTK3 image previewer with basic editing functions"
 URL="https://github.com/rabfulton/preditor"

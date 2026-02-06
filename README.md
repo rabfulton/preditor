@@ -17,14 +17,60 @@ It keeps the UI out of the way: no toolbar, fast keyboard and mouse workflows, a
 - Open current image in external editor (`e`), quit (`q`/`Esc`)
 - Persistent settings and editable keybinds
 
-## Installing
+## Install
 
-todo
+### Arch Linux / AUR
 
-## Run
+AUR package page: `https://aur.archlinux.org/packages/preditor`
+
+Using an AUR helper (example with `yay`):
 
 ```bash
-./preditor /path/to/image.png
+yay -S preditor
+```
+
+### Debian / Ubuntu (`.deb`)
+
+Install a release artifact:
+
+```bash
+sudo apt install ./preditor_<version>_<arch>.deb
+```
+
+### Fedora / RHEL / openSUSE (`.rpm`)
+
+Install a release artifact:
+
+```bash
+sudo dnf install ./preditor-<version>-1.<arch>.rpm
+```
+
+## Usage
+
+If installed from AUR/`.deb`/`.rpm`:
+
+```bash
+preditor /path/to/image.png
+```
+
+### Set as default image viewer (Linux)
+
+Packages and `make install` already install `preditor.desktop`.
+Set it as default for common image MIME types:
+
+```bash
+xdg-mime default preditor.desktop image/png
+xdg-mime default preditor.desktop image/jpeg
+xdg-mime default preditor.desktop image/webp
+xdg-mime default preditor.desktop image/gif
+xdg-mime default preditor.desktop image/bmp
+xdg-mime default preditor.desktop image/tiff
+```
+
+Verify:
+
+```bash
+xdg-mime query default image/png
 ```
 
 ## Controls (Default)
@@ -108,4 +154,3 @@ MIT
 - A full featured AI application [ChatGTK](https://github.com/rabfulton/ChatGTK)
 - A Markdown notes application for your system tray [TrayMD](https://github.com/rabfulton/TrayMD)
 - Try my AI panel plugin for XFCE [XFCE Ask](https://github.com/rabfulton/xfce-ask)
-

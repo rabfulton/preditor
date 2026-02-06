@@ -8,8 +8,13 @@ LDFLAGS := $(shell $(PKG_CONFIG) --libs $(PKGS)) -lm
 TARGET := preditor
 SRCS := src/main.c src/app.c
 OBJS := $(SRCS:.c=.o)
+PREFIX ?= /usr
+DESTDIR ?=
+BINDIR := $(DESTDIR)$(PREFIX)/bin
+APPDIR := $(DESTDIR)$(PREFIX)/share/applications
+DOCDIR := $(DESTDIR)$(PREFIX)/share/doc/preditor
 
-.PHONY: all clean debug release
+.PHONY: all clean debug release install
 
 all: $(TARGET)
 
@@ -24,6 +29,11 @@ debug: clean all
 
 release: CFLAGS += -O2 -DNDEBUG
 release: clean all
+
+install: $(TARGET)
+	install -Dm755 $(TARGET) $(BINDIR)/preditor
+	install -Dm644 packaging/preditor.desktop $(APPDIR)/preditor.desktop
+	install -Dm644 README.md $(DOCDIR)/README.md
 
 clean:
 	rm -f $(OBJS) $(TARGET)

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Preditor
+Comment=Minimal GTK3 image previewer
+Exec=preditor %f
+Terminal=false
+NoDisplay=false
+Categories=Graphics;Viewer;
+MimeType=image/png;image/jpeg;image/webp;image/gif;image/bmp;image/tiff;
