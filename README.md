@@ -21,7 +21,7 @@ It keeps the UI out of the way: no toolbar, fast keyboard and mouse workflows, a
 
 ### Arch Linux / AUR
 
-AUR package page: `https://aur.archlinux.org/packages/preditor`
+AUR package page: [preditor](https://aur.archlinux.org/packages/preditor)
 
 Using an AUR helper (example with `yay`):
 
