@@ -20,6 +20,30 @@ typedef enum {
     SELECTION_DRAG_MOVE = 2
 } SelectionDragMode;
 
+typedef enum {
+    ACTION_ZOOM_IN_EQUAL = 0,
+    ACTION_ZOOM_IN_PLUS,
+    ACTION_ZOOM_OUT_MINUS,
+    ACTION_ZOOM_OUT_UNDERSCORE,
+    ACTION_ZOOM_100,
+    ACTION_PREV_LEFT,
+    ACTION_PREV_P,
+    ACTION_NEXT_RIGHT,
+    ACTION_NEXT_N,
+    ACTION_ROTATE,
+    ACTION_FLIP_H,
+    ACTION_FLIP_V,
+    ACTION_OPEN_EDITOR,
+    ACTION_QUIT_Q,
+    ACTION_QUIT_ESCAPE,
+    ACTION_COPY_IMAGE,
+    ACTION_EXPORT_S,
+    ACTION_EXPORT_ENTER,
+    ACTION_EXPORT_KP_ENTER,
+    ACTION_SAVE_OVERWRITE,
+    ACTION_COUNT
+} AppAction;
+
 typedef struct {
     GtkWidget *window;
     GtkWidget *drawing_area;
@@ -72,6 +96,12 @@ typedef struct {
 
     GFileMonitor *dir_monitor;
     guint dir_refresh_source;
+
+    gboolean has_context_sample_point;
+    gdouble context_sample_x;
+    gdouble context_sample_y;
+
+    gchar *keybinds[ACTION_COUNT];
 } AppState;
 
 void app_state_init(AppState *app);

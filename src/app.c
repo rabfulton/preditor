@@ -10,6 +10,38 @@
 static void replace_image(AppState *app, GdkPixbuf *pixbuf, gboolean center_after_resize);
 static void setup_dir_monitor(AppState *app);
 static gboolean refresh_image_list(AppState *app, const gchar *dir_path, const gchar *preferred_name, GError **error);
+static void export_with_dialog(AppState *app);
+static void save_overwrite_current(AppState *app);
+static void show_error_dialog(AppState *app, const gchar *message);
+
+typedef struct {
+    const gchar *id;
+    const gchar *label;
+    const gchar *default_accel;
+} ActionSpec;
+
+static const ActionSpec ACTION_SPECS[ACTION_COUNT] = {
+    [ACTION_ZOOM_IN_EQUAL] = {"zoom_in_equal", "Zoom In (=)", "equal"},
+    [ACTION_ZOOM_IN_PLUS] = {"zoom_in_plus", "Zoom In (+)", "<Shift>equal"},
+    [ACTION_ZOOM_OUT_MINUS] = {"zoom_out_minus", "Zoom Out (-)", "minus"},
+    [ACTION_ZOOM_OUT_UNDERSCORE] = {"zoom_out_underscore", "Zoom Out (_)", "<Shift>minus"},
+    [ACTION_ZOOM_100] = {"zoom_100", "Zoom 100%", "0"},
+    [ACTION_PREV_LEFT] = {"prev_left", "Previous (Left)", "Left"},
+    [ACTION_PREV_P] = {"prev_p", "Previous (P)", "p"},
+    [ACTION_NEXT_RIGHT] = {"next_right", "Next (Right)", "Right"},
+    [ACTION_NEXT_N] = {"next_n", "Next (N)", "n"},
+    [ACTION_ROTATE] = {"rotate", "Rotate 90", "r"},
+    [ACTION_FLIP_H] = {"flip_h", "Flip Horizontal", "h"},
+    [ACTION_FLIP_V] = {"flip_v", "Flip Vertical", "v"},
+    [ACTION_OPEN_EDITOR] = {"open_editor", "Open In Editor", "e"},
+    [ACTION_QUIT_Q] = {"quit_q", "Quit (Q)", "q"},
+    [ACTION_QUIT_ESCAPE] = {"quit_escape", "Quit (Esc)", "Escape"},
+    [ACTION_COPY_IMAGE] = {"copy_image", "Copy Image", "<Control>c"},
+    [ACTION_EXPORT_S] = {"export_s", "Export (S)", "s"},
+    [ACTION_EXPORT_ENTER] = {"export_enter", "Export (Enter)", "Return"},
+    [ACTION_EXPORT_KP_ENTER] = {"export_kp_enter", "Export (KP Enter)", "KP_Enter"},
+    [ACTION_SAVE_OVERWRITE] = {"save_overwrite", "Overwrite", "<Control>s"},
+};
 
 static gchar *get_config_path(void) {
     const gchar *config_home = g_get_user_config_dir();
@@ -78,6 +110,14 @@ static void app_load_config(AppState *app) {
     if (color_format != NULL) {
         g_free(app->color_copy_format);
         app->color_copy_format = color_format;
+    }
+
+    for (gint action = 0; action < ACTION_COUNT; action++) {
+        gchar *value = g_key_file_get_string(key_file, "keybinds", ACTION_SPECS[action].id, NULL);
+        if (value != NULL) {
+            g_free(app->keybinds[action]);
+            app->keybinds[action] = value;
+        }
     }
 
     app->saved_window_x = g_key_file_get_integer(key_file, "window", "x", NULL);
@@ -165,6 +205,130 @@ static void on_dir_changed(GFileMonitor *monitor,
     }
 }
 
+static gboolean keybind_matches_event(const gchar *accel, const GdkEventKey *event) {
+    guint key = 0;
+    GdkModifierType mods = 0;
+    GdkModifierType state;
+
+    if (accel == NULL || accel[0] == '\0') {
+        return FALSE;
+    }
+
+    gtk_accelerator_parse(accel, &key, &mods);
+    if (key == 0) {
+        return FALSE;
+    }
+
+    state = event->state & gtk_accelerator_get_default_mod_mask();
+    return gdk_keyval_to_lower(event->keyval) == gdk_keyval_to_lower(key) && state == mods;
+}
+
+static gboolean perform_action(AppState *app, AppAction action) {
+    GError *error = NULL;
+    switch (action) {
+    case ACTION_ZOOM_IN_EQUAL:
+    case ACTION_ZOOM_IN_PLUS:
+        app_zoom_in(app);
+        return TRUE;
+    case ACTION_ZOOM_OUT_MINUS:
+    case ACTION_ZOOM_OUT_UNDERSCORE:
+        app_zoom_out(app);
+        return TRUE;
+    case ACTION_ZOOM_100:
+        app_zoom_100(app);
+        return TRUE;
+    case ACTION_PREV_LEFT:
+    case ACTION_PREV_P:
+        if (!app_open_relative(app, -1, &error) && error != NULL) {
+            g_printerr("Previous image failed: %s\n", error->message);
+            g_error_free(error);
+        }
+        return TRUE;
+    case ACTION_NEXT_RIGHT:
+    case ACTION_NEXT_N:
+        if (!app_open_relative(app, 1, &error) && error != NULL) {
+            g_printerr("Next image failed: %s\n", error->message);
+            g_error_free(error);
+        }
+        return TRUE;
+    case ACTION_ROTATE: {
+        GdkPixbuf *rotated = gdk_pixbuf_rotate_simple(app->image, GDK_PIXBUF_ROTATE_CLOCKWISE);
+        replace_image(app, rotated, TRUE);
+        return TRUE;
+    }
+    case ACTION_FLIP_H: {
+        GdkPixbuf *flipped = gdk_pixbuf_flip(app->image, TRUE);
+        replace_image(app, flipped, FALSE);
+        return TRUE;
+    }
+    case ACTION_FLIP_V: {
+        GdkPixbuf *flipped = gdk_pixbuf_flip(app->image, FALSE);
+        replace_image(app, flipped, FALSE);
+        return TRUE;
+    }
+    case ACTION_OPEN_EDITOR:
+        app_open_external_editor_and_quit(app);
+        return TRUE;
+    case ACTION_QUIT_Q:
+    case ACTION_QUIT_ESCAPE: {
+        GApplication *gapp = g_application_get_default();
+        if (gapp != NULL) {
+            g_application_quit(gapp);
+        }
+        return TRUE;
+    }
+    case ACTION_COPY_IMAGE: {
+        GtkClipboard *clipboard = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
+        if (app->image != NULL) {
+            gtk_clipboard_set_image(clipboard, app->image);
+            gtk_clipboard_store(clipboard);
+        }
+        return TRUE;
+    }
+    case ACTION_EXPORT_S:
+    case ACTION_EXPORT_ENTER:
+    case ACTION_EXPORT_KP_ENTER:
+        export_with_dialog(app);
+        return TRUE;
+    case ACTION_SAVE_OVERWRITE:
+        save_overwrite_current(app);
+        return TRUE;
+    case ACTION_COUNT:
+    default:
+        return FALSE;
+    }
+}
+
+static gboolean on_keybind_entry_key_press(GtkWidget *widget, GdkEventKey *event, gpointer user_data) {
+    (void)user_data;
+    GdkModifierType mods = event->state & gtk_accelerator_get_default_mod_mask();
+
+    switch (event->keyval) {
+    case GDK_KEY_Shift_L:
+    case GDK_KEY_Shift_R:
+    case GDK_KEY_Control_L:
+    case GDK_KEY_Control_R:
+    case GDK_KEY_Alt_L:
+    case GDK_KEY_Alt_R:
+    case GDK_KEY_Meta_L:
+    case GDK_KEY_Meta_R:
+    case GDK_KEY_Super_L:
+    case GDK_KEY_Super_R:
+        return TRUE;
+    case GDK_KEY_BackSpace:
+    case GDK_KEY_Delete:
+        gtk_entry_set_text(GTK_ENTRY(widget), "");
+        return TRUE;
+    default:
+        break;
+    }
+
+    gchar *name = gtk_accelerator_name(gdk_keyval_to_lower(event->keyval), mods);
+    gtk_entry_set_text(GTK_ENTRY(widget), name);
+    g_free(name);
+    return TRUE;
+}
+
 static void clear_scaled(AppState *app) {
     if (app->scaled != NULL) {
         g_object_unref(app->scaled);
@@ -190,6 +354,12 @@ static gboolean get_widget_to_image(AppState *app, gdouble widget_x, gdouble wid
     *image_x = (widget_x - app->render_offset_x) / app->render_zoom;
     *image_y = (widget_y - app->render_offset_y) / app->render_zoom;
     return TRUE;
+}
+
+static gboolean is_point_inside_image(AppState *app, gdouble image_x, gdouble image_y) {
+    gint image_w = gdk_pixbuf_get_width(app->image);
+    gint image_h = gdk_pixbuf_get_height(app->image);
+    return image_x >= 0.0 && image_y >= 0.0 && image_x < image_w && image_y < image_h;
 }
 
 static void clamp_image_point(AppState *app, gdouble *image_x, gdouble *image_y) {
@@ -253,6 +423,81 @@ static GdkPixbuf *extract_selected_or_full_pixbuf(AppState *app) {
     GdkPixbuf *copy = gdk_pixbuf_copy(sub);
     g_object_unref(sub);
     return copy;
+}
+
+static gboolean sample_context_color(AppState *app, gint *out_r, gint *out_g, gint *out_b, gint *out_a) {
+    if (app->image == NULL || !app->has_context_sample_point) {
+        return FALSE;
+    }
+
+    gint image_w = gdk_pixbuf_get_width(app->image);
+    gint image_h = gdk_pixbuf_get_height(app->image);
+    gint x = CLAMP((gint)floor(app->context_sample_x), 0, image_w - 1);
+    gint y = CLAMP((gint)floor(app->context_sample_y), 0, image_h - 1);
+
+    guchar *pixels = gdk_pixbuf_get_pixels(app->image);
+    gint rowstride = gdk_pixbuf_get_rowstride(app->image);
+    gint channels = gdk_pixbuf_get_n_channels(app->image);
+    gboolean has_alpha = gdk_pixbuf_get_has_alpha(app->image);
+    guchar *p = pixels + y * rowstride + x * channels;
+
+    *out_r = p[0];
+    *out_g = p[1];
+    *out_b = p[2];
+    *out_a = has_alpha ? p[3] : 255;
+    return TRUE;
+}
+
+static gchar *format_color_text(AppState *app, gint r, gint g, gint b, gint a) {
+    gchar hex[8];
+    g_snprintf(hex, sizeof(hex), "%02X%02X%02X", r, g, b);
+
+    gchar *format = g_strdup(app->color_copy_format ? app->color_copy_format : "#RRGGBB");
+    g_strstrip(format);
+    gchar *lower = g_ascii_strdown(format, -1);
+
+    if (g_strcmp0(lower, "hex") == 0 || g_strcmp0(lower, "#rrggbb") == 0) {
+        g_free(lower);
+        g_free(format);
+        return g_strdup_printf("#%s", hex);
+    }
+    if (g_strcmp0(lower, "rgb") == 0) {
+        g_free(lower);
+        g_free(format);
+        return g_strdup_printf("rgb(%d, %d, %d)", r, g, b);
+    }
+    if (g_strcmp0(lower, "rgba") == 0) {
+        g_free(lower);
+        g_free(format);
+        return g_strdup_printf("rgba(%d, %d, %d, %d)", r, g, b, a);
+    }
+
+    g_free(lower);
+    GString *out = g_string_new("");
+    for (const gchar *cursor = format; *cursor != '\0'; ) {
+        if (g_str_has_prefix(cursor, "{r}")) {
+            g_string_append_printf(out, "%d", r);
+            cursor += 3;
+        } else if (g_str_has_prefix(cursor, "{g}")) {
+            g_string_append_printf(out, "%d", g);
+            cursor += 3;
+        } else if (g_str_has_prefix(cursor, "{b}")) {
+            g_string_append_printf(out, "%d", b);
+            cursor += 3;
+        } else if (g_str_has_prefix(cursor, "{a}")) {
+            g_string_append_printf(out, "%d", a);
+            cursor += 3;
+        } else if (g_str_has_prefix(cursor, "{hex}")) {
+            g_string_append(out, hex);
+            cursor += 5;
+        } else {
+            g_string_append_c(out, *cursor);
+            cursor++;
+        }
+    }
+
+    g_free(format);
+    return g_string_free(out, FALSE);
 }
 
 static const gchar *save_format_for_path(const gchar *path) {
@@ -683,6 +928,7 @@ static gboolean open_image_at_index(AppState *app, guint index, gboolean initial
 
     app->image_index = index;
     clear_selection(app);
+    app->has_context_sample_point = FALSE;
 
     set_window_title(app);
     if (app->window != NULL) {
@@ -704,6 +950,7 @@ static void replace_image(AppState *app, GdkPixbuf *pixbuf, gboolean center_afte
     app->image = pixbuf;
     clear_scaled(app);
     clear_selection(app);
+    app->has_context_sample_point = FALSE;
     apply_open_policy(app, FALSE, center_after_resize);
 }
 
@@ -727,6 +974,22 @@ static void menu_copy_image(GtkWidget *widget, gpointer user_data) {
     GtkClipboard *clipboard = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
     gtk_clipboard_set_image(clipboard, app->image);
     gtk_clipboard_store(clipboard);
+}
+
+static void menu_copy_color(GtkWidget *widget, gpointer user_data) {
+    (void)widget;
+    AppState *app = user_data;
+    gint r, g, b, a;
+
+    if (!sample_context_color(app, &r, &g, &b, &a)) {
+        return;
+    }
+
+    gchar *text = format_color_text(app, r, g, b, a);
+    GtkClipboard *clipboard = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
+    gtk_clipboard_set_text(clipboard, text, -1);
+    gtk_clipboard_store(clipboard);
+    g_free(text);
 }
 
 static void menu_export(GtkWidget *widget, gpointer user_data) {
@@ -754,12 +1017,91 @@ static void menu_quit(GtkWidget *widget, gpointer user_data) {
 }
 
 static void show_custom_keybinds_placeholder(AppState *app) {
-    GtkWidget *dialog = gtk_message_dialog_new(app->window ? GTK_WINDOW(app->window) : NULL,
-                                               GTK_DIALOG_MODAL,
-                                               GTK_MESSAGE_INFO,
-                                               GTK_BUTTONS_OK,
-                                               "Custom keybind editor is planned for a later phase.");
-    gtk_dialog_run(GTK_DIALOG(dialog));
+    GtkWidget *dialog = gtk_dialog_new_with_buttons("Custom Keybinds",
+                                                     app->window ? GTK_WINDOW(app->window) : NULL,
+                                                     GTK_DIALOG_MODAL,
+                                                     "Cancel",
+                                                     GTK_RESPONSE_CANCEL,
+                                                     "Save",
+                                                     GTK_RESPONSE_ACCEPT,
+                                                     NULL);
+    GtkWidget *content = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+    GtkWidget *scrolled = gtk_scrolled_window_new(NULL, NULL);
+    GtkWidget *grid = gtk_grid_new();
+    GtkWidget *hint = gtk_label_new("Click a shortcut field and press keys. Backspace clears.");
+    GtkWidget *entries[ACTION_COUNT];
+
+    gtk_widget_set_size_request(scrolled, 560, 380);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scrolled), GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
+    gtk_grid_set_row_spacing(GTK_GRID(grid), 6);
+    gtk_grid_set_column_spacing(GTK_GRID(grid), 10);
+    gtk_container_set_border_width(GTK_CONTAINER(grid), 10);
+    gtk_label_set_xalign(GTK_LABEL(hint), 0.0f);
+
+    for (gint action = 0; action < ACTION_COUNT; action++) {
+        GtkWidget *label = gtk_label_new(ACTION_SPECS[action].label);
+        GtkWidget *entry = gtk_entry_new();
+        gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+        gtk_entry_set_width_chars(GTK_ENTRY(entry), 24);
+        gtk_entry_set_text(GTK_ENTRY(entry), app->keybinds[action] ? app->keybinds[action] : "");
+        g_signal_connect(entry, "key-press-event", G_CALLBACK(on_keybind_entry_key_press), NULL);
+        gtk_grid_attach(GTK_GRID(grid), label, 0, action, 1, 1);
+        gtk_grid_attach(GTK_GRID(grid), entry, 1, action, 1, 1);
+        entries[action] = entry;
+    }
+
+    gtk_container_add(GTK_CONTAINER(scrolled), grid);
+    gtk_container_add(GTK_CONTAINER(content), hint);
+    gtk_container_add(GTK_CONTAINER(content), scrolled);
+    gtk_widget_show_all(dialog);
+
+    for (;;) {
+        gint response = gtk_dialog_run(GTK_DIALOG(dialog));
+        if (response != GTK_RESPONSE_ACCEPT) {
+            break;
+        }
+
+        gboolean valid = TRUE;
+        GHashTable *seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+        for (gint action = 0; action < ACTION_COUNT; action++) {
+            const gchar *text = gtk_entry_get_text(GTK_ENTRY(entries[action]));
+            guint key = 0;
+            GdkModifierType mods = 0;
+            if (text == NULL || text[0] == '\0') {
+                continue;
+            }
+
+            gtk_accelerator_parse(text, &key, &mods);
+            if (key == 0) {
+                show_error_dialog(app, "Invalid keybind entry found. Use a captured shortcut in each field.");
+                valid = FALSE;
+                break;
+            }
+
+            gchar *normalized = gtk_accelerator_name(key, mods);
+            if (g_hash_table_contains(seen, normalized)) {
+                show_error_dialog(app, "Duplicate keybind detected. Each shortcut must be unique.");
+                g_free(normalized);
+                valid = FALSE;
+                break;
+            }
+            g_hash_table_add(seen, normalized);
+        }
+        g_hash_table_unref(seen);
+
+        if (!valid) {
+            continue;
+        }
+
+        for (gint action = 0; action < ACTION_COUNT; action++) {
+            const gchar *text = gtk_entry_get_text(GTK_ENTRY(entries[action]));
+            g_free(app->keybinds[action]);
+            app->keybinds[action] = g_strdup(text);
+        }
+        app_save_config(app);
+        break;
+    }
+
     gtk_widget_destroy(dialog);
 }
 
@@ -807,6 +1149,12 @@ void app_state_init(AppState *app) {
     app->selection_drag_origin_y = 0;
     app->dir_monitor = NULL;
     app->dir_refresh_source = 0;
+    app->has_context_sample_point = FALSE;
+    app->context_sample_x = 0.0;
+    app->context_sample_y = 0.0;
+    for (gint action = 0; action < ACTION_COUNT; action++) {
+        app->keybinds[action] = g_strdup(ACTION_SPECS[action].default_accel);
+    }
 
     app_load_config(app);
 }
@@ -830,6 +1178,9 @@ void app_state_cleanup(AppState *app) {
     g_clear_pointer(&app->current_path, g_free);
     g_clear_pointer(&app->external_editor, g_free);
     g_clear_pointer(&app->color_copy_format, g_free);
+    for (gint action = 0; action < ACTION_COUNT; action++) {
+        g_clear_pointer(&app->keybinds[action], g_free);
+    }
 }
 
 void app_save_config(const AppState *app) {
@@ -849,6 +1200,9 @@ void app_save_config(const AppState *app) {
     g_key_file_set_string(key_file, "settings", "startup_zoom_mode", startup_mode_to_string(app->startup_zoom_mode));
     g_key_file_set_string(key_file, "settings", "external_editor", app->external_editor ? app->external_editor : "");
     g_key_file_set_string(key_file, "settings", "color_copy_format", app->color_copy_format ? app->color_copy_format : "#RRGGBB");
+    for (gint action = 0; action < ACTION_COUNT; action++) {
+        g_key_file_set_string(key_file, "keybinds", ACTION_SPECS[action].id, app->keybinds[action] ? app->keybinds[action] : "");
+    }
 
     g_key_file_set_boolean(key_file, "window", "has_position", app->has_saved_window_position);
     g_key_file_set_boolean(key_file, "window", "has_size", app->has_saved_window_size);
@@ -955,7 +1309,7 @@ void app_show_settings_dialog(AppState *app) {
     GtkWidget *startup_combo = gtk_combo_box_text_new();
     GtkWidget *editor_label = gtk_label_new("external editor command");
     GtkWidget *editor_entry = gtk_entry_new();
-    GtkWidget *color_label = gtk_label_new("copy color format");
+    GtkWidget *color_label = gtk_label_new("copy color format (hex/rgb/rgba or template)");
     GtkWidget *color_entry = gtk_entry_new();
     GtkWidget *keybinds_button = gtk_button_new_with_label("custom keybinds");
 
@@ -1016,15 +1370,20 @@ void app_show_zoom_menu(AppState *app, GdkEventButton *event) {
     GtkWidget *menu = gtk_menu_new();
     GtkWidget *zoom_100 = gtk_menu_item_new_with_label("zoom 100%");
     GtkWidget *zoom_fit = gtk_menu_item_new_with_label("zoom to fit");
+    GtkWidget *sep_zoom = gtk_separator_menu_item_new();
     GtkWidget *copy_image = gtk_menu_item_new_with_label("copy image");
+    GtkWidget *copy_color = gtk_menu_item_new_with_label("copy color");
     GtkWidget *export_item = gtk_menu_item_new_with_label("export...");
+    GtkWidget *sep_actions = gtk_separator_menu_item_new();
     GtkWidget *open_editor = gtk_menu_item_new_with_label("open in editor");
     GtkWidget *settings = gtk_menu_item_new_with_label("settings");
+    GtkWidget *sep_quit = gtk_separator_menu_item_new();
     GtkWidget *quit_item = gtk_menu_item_new_with_label("quit");
 
     g_signal_connect(zoom_100, "activate", G_CALLBACK(menu_zoom_100), app);
     g_signal_connect(zoom_fit, "activate", G_CALLBACK(menu_zoom_fit), app);
     g_signal_connect(copy_image, "activate", G_CALLBACK(menu_copy_image), app);
+    g_signal_connect(copy_color, "activate", G_CALLBACK(menu_copy_color), app);
     g_signal_connect(export_item, "activate", G_CALLBACK(menu_export), app);
     g_signal_connect(open_editor, "activate", G_CALLBACK(menu_open_editor), app);
     g_signal_connect(settings, "activate", G_CALLBACK(menu_open_settings), app);
@@ -1032,10 +1391,14 @@ void app_show_zoom_menu(AppState *app, GdkEventButton *event) {
 
     gtk_menu_shell_append(GTK_MENU_SHELL(menu), zoom_100);
     gtk_menu_shell_append(GTK_MENU_SHELL(menu), zoom_fit);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), sep_zoom);
     gtk_menu_shell_append(GTK_MENU_SHELL(menu), copy_image);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), copy_color);
     gtk_menu_shell_append(GTK_MENU_SHELL(menu), export_item);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), sep_actions);
     gtk_menu_shell_append(GTK_MENU_SHELL(menu), open_editor);
     gtk_menu_shell_append(GTK_MENU_SHELL(menu), settings);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), sep_quit);
     gtk_menu_shell_append(GTK_MENU_SHELL(menu), quit_item);
 
     gtk_widget_show_all(menu);
@@ -1164,6 +1527,17 @@ gboolean app_on_button_press(GtkWidget *widget, GdkEventButton *event, gpointer 
     AppState *app = user_data;
 
     if (event->button == GDK_BUTTON_SECONDARY) {
+        gdouble image_x = 0.0;
+        gdouble image_y = 0.0;
+        app->has_context_sample_point = FALSE;
+        if (app->image != NULL && get_widget_to_image(app, event->x, event->y, &image_x, &image_y)) {
+            if (is_point_inside_image(app, image_x, image_y)) {
+                clamp_image_point(app, &image_x, &image_y);
+                app->context_sample_x = image_x;
+                app->context_sample_y = image_y;
+                app->has_context_sample_point = TRUE;
+            }
+        }
         app_show_zoom_menu(app, event);
         return TRUE;
     }
@@ -1256,89 +1630,13 @@ gboolean app_on_motion_notify(GtkWidget *widget, GdkEventMotion *event, gpointer
 gboolean app_on_key_press(GtkWidget *widget, GdkEventKey *event, gpointer user_data) {
     (void)widget;
     AppState *app = user_data;
-    GError *error = NULL;
-
-    if ((event->state & GDK_CONTROL_MASK) != 0 && (event->keyval == GDK_KEY_c || event->keyval == GDK_KEY_C)) {
-        GtkClipboard *clipboard = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
-        if (app->image != NULL) {
-            gtk_clipboard_set_image(clipboard, app->image);
-            gtk_clipboard_store(clipboard);
+    for (gint action = 0; action < ACTION_COUNT; action++) {
+        if (keybind_matches_event(app->keybinds[action], event)) {
+            return perform_action(app, (AppAction)action);
         }
-        return TRUE;
-    }
-    if ((event->state & GDK_CONTROL_MASK) != 0 && (event->keyval == GDK_KEY_s || event->keyval == GDK_KEY_S)) {
-        save_overwrite_current(app);
-        return TRUE;
     }
 
-    switch (event->keyval) {
-    case GDK_KEY_equal:
-    case GDK_KEY_plus:
-        app_zoom_in(app);
-        return TRUE;
-    case GDK_KEY_minus:
-    case GDK_KEY_underscore:
-        app_zoom_out(app);
-        return TRUE;
-    case GDK_KEY_0:
-        app_zoom_100(app);
-        return TRUE;
-    case GDK_KEY_Left:
-    case GDK_KEY_p:
-    case GDK_KEY_P:
-        if (!app_open_relative(app, -1, &error) && error != NULL) {
-            g_printerr("Previous image failed: %s\n", error->message);
-            g_error_free(error);
-        }
-        return TRUE;
-    case GDK_KEY_Right:
-    case GDK_KEY_n:
-    case GDK_KEY_N:
-        if (!app_open_relative(app, 1, &error) && error != NULL) {
-            g_printerr("Next image failed: %s\n", error->message);
-            g_error_free(error);
-        }
-        return TRUE;
-    case GDK_KEY_r:
-    case GDK_KEY_R: {
-        GdkPixbuf *rotated = gdk_pixbuf_rotate_simple(app->image, GDK_PIXBUF_ROTATE_CLOCKWISE);
-        replace_image(app, rotated, TRUE);
-        return TRUE;
-    }
-    case GDK_KEY_h:
-    case GDK_KEY_H: {
-        GdkPixbuf *flipped = gdk_pixbuf_flip(app->image, TRUE);
-        replace_image(app, flipped, FALSE);
-        return TRUE;
-    }
-    case GDK_KEY_v:
-    case GDK_KEY_V: {
-        GdkPixbuf *flipped = gdk_pixbuf_flip(app->image, FALSE);
-        replace_image(app, flipped, FALSE);
-        return TRUE;
-    }
-    case GDK_KEY_e:
-    case GDK_KEY_E:
-        app_open_external_editor_and_quit(app);
-        return TRUE;
-    case GDK_KEY_q:
-    case GDK_KEY_Q:
-    case GDK_KEY_Escape: {
-        GApplication *gapp = g_application_get_default();
-        if (gapp != NULL) {
-            g_application_quit(gapp);
-        }
-        return TRUE;
-    }
-    case GDK_KEY_s:
-    case GDK_KEY_S:
-    case GDK_KEY_Return:
-    case GDK_KEY_KP_Enter:
-        export_with_dialog(app);
-        return TRUE;
-    default:
-        return FALSE;
-    }
+    return FALSE;
 }
 
 void app_on_window_destroy(GtkWidget *widget, gpointer user_data) {
