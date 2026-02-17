@@ -1231,7 +1231,7 @@ void app_save_config(const AppState *app) {
     g_key_file_unref(key_file);
 }
 
-gboolean app_open_initial_image(AppState *app, const gchar *path, GError **error) {
+gboolean app_open_image(AppState *app, const gchar *path, gboolean initial, GError **error) {
     gchar *real_path = g_canonicalize_filename(path, NULL);
     gboolean ok;
 
@@ -1246,9 +1246,13 @@ gboolean app_open_initial_image(AppState *app, const gchar *path, GError **error
         return FALSE;
     }
 
-    ok = open_image_at_index(app, app->image_index, TRUE, error);
+    ok = open_image_at_index(app, app->image_index, initial, error);
     g_free(real_path);
     return ok;
+}
+
+gboolean app_open_initial_image(AppState *app, const gchar *path, GError **error) {
+    return app_open_image(app, path, TRUE, error);
 }
 
 gboolean app_open_relative(AppState *app, gint direction, GError **error) {

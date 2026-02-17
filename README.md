@@ -53,6 +53,17 @@ If installed from AUR/`.deb`/`.rpm`:
 preditor /path/to/image.png
 ```
 
+### Instance modes
+
+- Default: multi-instance (each launch opens a separate process/window)
+- Optional: true single-instance (new opens replace the image in the existing window)
+
+Use single-instance mode explicitly:
+
+```bash
+preditor --single-instance /path/to/image.png
+```
+
 ### Set as default image viewer (Linux)
 
 Packages and `make install` already install `preditor.desktop`.
@@ -72,6 +83,8 @@ Verify:
 ```bash
 xdg-mime query default image/png
 ```
+
+If you want single-instance behavior from your file manager, set the associated open command to include `--single-instance`.
 
 ## Controls (Default)
 

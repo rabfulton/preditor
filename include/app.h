@@ -106,6 +106,7 @@ void app_state_init(AppState *app);
 void app_state_cleanup(AppState *app);
 
 gboolean app_open_initial_image(AppState *app, const gchar *path, GError **error);
+gboolean app_open_image(AppState *app, const gchar *path, gboolean initial, GError **error);
 gboolean app_open_relative(AppState *app, gint direction, GError **error);
 void app_attach_window(AppState *app);
 
