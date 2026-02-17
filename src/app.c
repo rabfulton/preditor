@@ -568,6 +568,9 @@ static void export_with_dialog(AppState *app) {
                                                     GTK_RESPONSE_ACCEPT,
                                                     NULL);
     gtk_file_chooser_set_do_overwrite_confirmation(GTK_FILE_CHOOSER(dialog), TRUE);
+    if (app->current_dir != NULL) {
+        gtk_file_chooser_set_current_folder(GTK_FILE_CHOOSER(dialog), app->current_dir);
+    }
     if (app->current_name != NULL) {
         gtk_file_chooser_set_current_name(GTK_FILE_CHOOSER(dialog), app->current_name);
     }
