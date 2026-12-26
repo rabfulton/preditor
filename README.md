@@ -9,6 +9,7 @@ It keeps the UI out of the way: no toolbar, fast keyboard and mouse workflows, a
 
 - Open images at 100% when they fit, otherwise fit-to-window
 - Navigate images in the same folder (`Left`/`Right`, `p`/`n`)
+- Move an image to Trash with `Delete` and either quit or open the next image
 - Zoom with wheel and keys (`=`, `+`, `-`, `_`, `0`)
 - Crop with left-drag, move selection by dragging inside the box
 - Export (`s`, `Enter`, right-click `export...`) and overwrite (`Ctrl+s`)
@@ -100,6 +101,7 @@ If you want single-instance behavior from your file manager, set the associated 
 - Left-drag inside crop: move crop region
 - `s`, `Enter`: export (file chooser)
 - `Ctrl+s`: overwrite current file
+- `Delete`: move the current file to Trash and quit by default
 - `r`: rotate 90° clockwise
 - `h`: flip horizontally
 - `v`: flip vertically
@@ -112,15 +114,28 @@ If you want single-instance behavior from your file manager, set the associated 
 
 ## Settings
 
-Open right-click `settings`.
+Right-click the image and choose **settings**. **Save** applies changes from both tabs.
 
-Available settings:
+### General
+
+Under **After deleting**, choose **Quit** (default) or **Open next image**.
+`Delete` moves the file to the desktop Trash immediately, without a confirmation prompt.
+In **Open next image** mode, Preditor opens the next readable image in filename order
+and quits at the end of the folder. Release the key before deleting another image.
+If the file has changed or Trash is unavailable, Preditor shows an error and keeps the image open.
+
+You can also adjust the following options.
+
 - Remember window position
 - Remember window size (implies fit behavior on startup)
-- Startup zoom mode (`auto`, `fit`, `100%`)
+- Startup zoom (`Automatic`, `Fit to window`, `100%`)
 - External editor command
 - Color copy format (`hex`, `rgb`, `rgba`, or template with `{r}`, `{g}`, `{b}`, `{a}`, `{hex}`)
-- Custom keybind editor
+
+### Shortcuts
+
+Select a field and press the new shortcut. `Backspace` clears a binding.
+To restore deletion, select **Move to Trash** and press `Delete`.
 
 Settings are stored in:
 
@@ -154,6 +169,12 @@ Release build:
 
 ```bash
 make release
+```
+
+Run the tests with a GTK display available. They use temporary images, preferences and Trash.
+
+```bash
+make test
 ```
 
 ## License

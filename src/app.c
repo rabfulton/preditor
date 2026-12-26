@@ -12,6 +12,7 @@ static void setup_dir_monitor(AppState *app);
 static gboolean refresh_image_list(AppState *app, const gchar *dir_path, const gchar *preferred_name, GError **error);
 static void export_with_dialog(AppState *app);
 static void save_overwrite_current(AppState *app);
+static void trash_current_image(AppState *app);
 static void show_error_dialog(AppState *app, const gchar *message);
 static void zoom_at_pointer(AppState *app, GtkWidget *widget, gdouble factor, gdouble pointer_x, gdouble pointer_y);
 static void clamp_pan_for_zoom(AppState *app, GtkWidget *widget, gdouble zoom);
@@ -23,22 +24,23 @@ typedef struct {
 } ActionSpec;
 
 static const ActionSpec ACTION_SPECS[ACTION_COUNT] = {
-    [ACTION_ZOOM_IN] = {"zoom_in", "Zoom In (= / KP +)", "equal"},
-    [ACTION_ZOOM_OUT] = {"zoom_out", "Zoom Out (- / KP -)", "minus"},
-    [ACTION_ZOOM_100] = {"zoom_100", "Zoom 100%", "0"},
-    [ACTION_PREV_P] = {"prev_p", "Previous (P)", "p"},
-    [ACTION_NEXT_N] = {"next_n", "Next (N)", "n"},
-    [ACTION_ROTATE] = {"rotate", "Rotate 90", "r"},
-    [ACTION_FLIP_H] = {"flip_h", "Flip Horizontal", "h"},
-    [ACTION_FLIP_V] = {"flip_v", "Flip Vertical", "v"},
-    [ACTION_OPEN_EDITOR] = {"open_editor", "Open In Editor", "e"},
-    [ACTION_QUIT_Q] = {"quit_q", "Quit (Q)", "q"},
-    [ACTION_QUIT_ESCAPE] = {"quit_escape", "Quit (Esc)", "Escape"},
-    [ACTION_COPY_IMAGE] = {"copy_image", "Copy Image", "<Control>c"},
-    [ACTION_EXPORT_S] = {"export_s", "Export (S)", "s"},
-    [ACTION_EXPORT_ENTER] = {"export_enter", "Export (Enter)", "Return"},
-    [ACTION_EXPORT_KP_ENTER] = {"export_kp_enter", "Export (KP Enter)", "KP_Enter"},
-    [ACTION_SAVE_OVERWRITE] = {"save_overwrite", "Overwrite", "<Control>s"},
+    [ACTION_ZOOM_IN] = {"zoom_in", "Zoom in", "equal"},
+    [ACTION_ZOOM_OUT] = {"zoom_out", "Zoom out", "minus"},
+    [ACTION_ZOOM_100] = {"zoom_100", "Zoom to 100%", "0"},
+    [ACTION_PREV_P] = {"prev_p", "Previous image", "p"},
+    [ACTION_NEXT_N] = {"next_n", "Next image", "n"},
+    [ACTION_ROTATE] = {"rotate", "Rotate 90°", "r"},
+    [ACTION_FLIP_H] = {"flip_h", "Flip horizontally", "h"},
+    [ACTION_FLIP_V] = {"flip_v", "Flip vertically", "v"},
+    [ACTION_OPEN_EDITOR] = {"open_editor", "Open in editor", "e"},
+    [ACTION_QUIT_Q] = {"quit_q", "Quit", "q"},
+    [ACTION_QUIT_ESCAPE] = {"quit_escape", "Quit (alternate)", "Escape"},
+    [ACTION_COPY_IMAGE] = {"copy_image", "Copy image", "<Control>c"},
+    [ACTION_EXPORT_S] = {"export_s", "Export", "s"},
+    [ACTION_EXPORT_ENTER] = {"export_enter", "Export (alternate)", "Return"},
+    [ACTION_EXPORT_KP_ENTER] = {"export_kp_enter", "Export (keypad)", "KP_Enter"},
+    [ACTION_SAVE_OVERWRITE] = {"save_overwrite", "Overwrite image", "<Control>s"},
+    [ACTION_DELETE] = {"delete", "Move to Trash", "Delete"},
 };
 
 static gchar *get_config_path(void) {
@@ -91,6 +93,7 @@ static void app_load_config(AppState *app) {
 
     app->remember_window_position = g_key_file_get_boolean(key_file, "settings", "remember_window_position", NULL);
     app->remember_window_size = g_key_file_get_boolean(key_file, "settings", "remember_window_size", NULL);
+    app->open_next_after_delete = g_key_file_get_boolean(key_file, "settings", "open_next_after_delete", NULL);
 
     gchar *startup = g_key_file_get_string(key_file, "settings", "startup_zoom_mode", NULL);
     if (startup != NULL) {
@@ -298,10 +301,24 @@ static gboolean perform_action(AppState *app, AppAction action) {
     case ACTION_SAVE_OVERWRITE:
         save_overwrite_current(app);
         return TRUE;
+    case ACTION_DELETE:
+        trash_current_image(app);
+        return TRUE;
     case ACTION_COUNT:
     default:
         return FALSE;
     }
+}
+
+static void set_shortcut(GtkWidget *entry, const gchar *accel) {
+    guint key = 0;
+    GdkModifierType mods = 0;
+    if (*accel != '\0') {
+        gtk_accelerator_parse(accel, &key, &mods);
+    }
+    g_autofree gchar *label = key ? gtk_accelerator_get_label(key, mods) : g_strdup(accel);
+    gtk_entry_set_text(GTK_ENTRY(entry), label);
+    g_object_set_data_full(G_OBJECT(entry), "accel", g_strdup(accel), g_free);
 }
 
 static gboolean on_keybind_entry_key_press(GtkWidget *widget, GdkEventKey *event, gpointer user_data) {
@@ -320,16 +337,18 @@ static gboolean on_keybind_entry_key_press(GtkWidget *widget, GdkEventKey *event
     case GDK_KEY_Super_L:
     case GDK_KEY_Super_R:
         return TRUE;
+    case GDK_KEY_Tab:
+    case GDK_KEY_ISO_Left_Tab:
+        return FALSE;
     case GDK_KEY_BackSpace:
-    case GDK_KEY_Delete:
-        gtk_entry_set_text(GTK_ENTRY(widget), "");
+        set_shortcut(widget, "");
         return TRUE;
     default:
         break;
     }
 
     gchar *name = gtk_accelerator_name(gdk_keyval_to_lower(event->keyval), mods);
-    gtk_entry_set_text(GTK_ENTRY(widget), name);
+    set_shortcut(widget, name);
     g_free(name);
     return TRUE;
 }
@@ -558,6 +577,18 @@ static void show_error_dialog(AppState *app, const gchar *message) {
     gtk_widget_destroy(dialog);
 }
 
+static GFileInfo *image_file_info(GFile *file, GError **error) {
+    return g_file_query_info(file, G_FILE_ATTRIBUTE_STANDARD_TYPE ","
+                             G_FILE_ATTRIBUTE_ID_FILE "," G_FILE_ATTRIBUTE_ETAG_VALUE,
+                             G_FILE_QUERY_INFO_NONE, NULL, error);
+}
+
+static void remember_current_file(AppState *app) {
+    g_autoptr(GFile) file = g_file_new_for_path(app->current_path);
+    g_clear_object(&app->current_file_info);
+    app->current_file_info = image_file_info(file, NULL);
+}
+
 static void export_with_dialog(AppState *app) {
     GtkWidget *dialog = gtk_file_chooser_dialog_new("Export Image",
                                                     app->window ? GTK_WINDOW(app->window) : NULL,
@@ -593,6 +624,9 @@ static void export_with_dialog(AppState *app) {
         }
 
         if (saved_ok && app->current_dir != NULL) {
+            if (g_strcmp0(path, app->current_path) == 0) {
+                remember_current_file(app);
+            }
             gchar *saved_dir = g_path_get_dirname(path);
             if (g_strcmp0(saved_dir, app->current_dir) == 0) {
                 refresh_image_list(app, app->current_dir, app->current_name, NULL);
@@ -625,6 +659,7 @@ static void save_overwrite_current(AppState *app) {
         return;
     }
 
+    remember_current_file(app);
     if (app->selection_active) {
         clear_selection(app);
         replace_image(app, out, TRUE);
@@ -668,7 +703,7 @@ static gboolean get_monitor_workarea(AppState *app, GdkRectangle *workarea) {
     }
 
     gdk_monitor_get_workarea(monitor, workarea);
-    return TRUE;
+    return workarea->width > 0 && workarea->height > 0;
 }
 
 static gdouble get_fit_zoom_for_size(gint avail_w, gint avail_h, gint image_w, gint image_h) {
@@ -909,7 +944,6 @@ static gboolean collect_sibling_images(AppState *app, const gchar *path, GError 
 static gboolean open_image_at_index(AppState *app, guint index, gboolean initial, GError **error) {
     GdkPixbuf *next;
     gchar *name;
-    gchar *path;
 
     if (app->images == NULL || app->images->len == 0 || index >= app->images->len) {
         g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL, "No image available at index %u", index);
@@ -917,11 +951,18 @@ static gboolean open_image_at_index(AppState *app, guint index, gboolean initial
     }
 
     name = g_ptr_array_index(app->images, index);
-    path = g_build_filename(app->current_dir, name, NULL);
-
+    g_autofree gchar *path = g_build_filename(app->current_dir, name, NULL);
+    g_autoptr(GFile) file = g_file_new_for_path(path);
+    g_autoptr(GFileInfo) info = image_file_info(file, error);
+    if (info == NULL) {
+        return FALSE;
+    }
+    if (g_file_info_get_file_type(info) != G_FILE_TYPE_REGULAR) {
+        g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL, "Not a regular file: %s", path);
+        return FALSE;
+    }
     next = gdk_pixbuf_new_from_file(path, error);
     if (next == NULL) {
-        g_free(path);
         return FALSE;
     }
 
@@ -931,7 +972,8 @@ static gboolean open_image_at_index(AppState *app, guint index, gboolean initial
     app->image = next;
 
     g_free(app->current_path);
-    app->current_path = path;
+    app->current_path = g_steal_pointer(&path);
+    g_set_object(&app->current_file_info, info);
 
     g_free(app->current_name);
     app->current_name = g_strdup(name);
@@ -946,6 +988,49 @@ static gboolean open_image_at_index(AppState *app, guint index, gboolean initial
     }
 
     return TRUE;
+}
+
+static void trash_current_image(AppState *app) {
+    if (app->image == NULL || app->current_path == NULL) {
+        return;
+    }
+
+    g_autoptr(GFile) file = g_file_new_for_path(app->current_path);
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GFileInfo) info = image_file_info(file, &error);
+    GFileInfo *original = app->current_file_info;
+
+    // A directory monitor refresh can leave an old preview at a reused path.
+    if (info == NULL) {
+        show_error_dialog(app, error->message);
+        return;
+    }
+    if (original == NULL || g_file_info_get_file_type(info) != G_FILE_TYPE_REGULAR ||
+        g_strcmp0(g_file_info_get_attribute_string(info, G_FILE_ATTRIBUTE_ID_FILE),
+                  g_file_info_get_attribute_string(original, G_FILE_ATTRIBUTE_ID_FILE)) != 0 ||
+        g_strcmp0(g_file_info_get_etag(info), g_file_info_get_etag(original)) != 0) {
+        show_error_dialog(app, "The file has changed. Reopen it before moving it to Trash.");
+        return;
+    }
+    if (!g_file_trash(file, NULL, &error)) {
+        show_error_dialog(app, error->message);
+        return;
+    }
+
+    if (app->open_next_after_delete) {
+        // Rescan immediately, before the monitor fires. Never wrap to earlier files.
+        g_autofree gchar *dir = g_path_get_dirname(app->current_path);
+        g_autofree gchar *name = g_path_get_basename(app->current_path);
+        if (refresh_image_list(app, dir, name, NULL)) {
+            for (guint i = 0; i < app->images->len; i++) {
+                if (g_strcmp0(g_ptr_array_index(app->images, i), name) > 0 &&
+                    open_image_at_index(app, i, FALSE, NULL)) {
+                    return;
+                }
+            }
+        }
+    }
+    gtk_widget_destroy(app->window);
 }
 
 static void replace_image(AppState *app, GdkPixbuf *pixbuf, gboolean center_after_resize) {
@@ -1026,95 +1111,6 @@ static void menu_quit(GtkWidget *widget, gpointer user_data) {
     }
 }
 
-static void show_custom_keybinds_placeholder(AppState *app) {
-    GtkWidget *dialog = gtk_dialog_new_with_buttons("Custom Keybinds",
-                                                     app->window ? GTK_WINDOW(app->window) : NULL,
-                                                     GTK_DIALOG_MODAL,
-                                                     "Cancel",
-                                                     GTK_RESPONSE_CANCEL,
-                                                     "Save",
-                                                     GTK_RESPONSE_ACCEPT,
-                                                     NULL);
-    GtkWidget *content = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
-    GtkWidget *scrolled = gtk_scrolled_window_new(NULL, NULL);
-    GtkWidget *grid = gtk_grid_new();
-    GtkWidget *hint = gtk_label_new("Click a shortcut field and press keys. Backspace clears.");
-    GtkWidget *entries[ACTION_COUNT];
-
-    gtk_widget_set_size_request(scrolled, 560, 380);
-    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scrolled), GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
-    gtk_grid_set_row_spacing(GTK_GRID(grid), 6);
-    gtk_grid_set_column_spacing(GTK_GRID(grid), 10);
-    gtk_container_set_border_width(GTK_CONTAINER(grid), 10);
-    gtk_label_set_xalign(GTK_LABEL(hint), 0.0f);
-
-    for (gint action = 0; action < ACTION_COUNT; action++) {
-        GtkWidget *label = gtk_label_new(ACTION_SPECS[action].label);
-        GtkWidget *entry = gtk_entry_new();
-        gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
-        gtk_entry_set_width_chars(GTK_ENTRY(entry), 24);
-        gtk_entry_set_text(GTK_ENTRY(entry), app->keybinds[action] ? app->keybinds[action] : "");
-        g_signal_connect(entry, "key-press-event", G_CALLBACK(on_keybind_entry_key_press), NULL);
-        gtk_grid_attach(GTK_GRID(grid), label, 0, action, 1, 1);
-        gtk_grid_attach(GTK_GRID(grid), entry, 1, action, 1, 1);
-        entries[action] = entry;
-    }
-
-    gtk_container_add(GTK_CONTAINER(scrolled), grid);
-    gtk_container_add(GTK_CONTAINER(content), hint);
-    gtk_container_add(GTK_CONTAINER(content), scrolled);
-    gtk_widget_show_all(dialog);
-
-    for (;;) {
-        gint response = gtk_dialog_run(GTK_DIALOG(dialog));
-        if (response != GTK_RESPONSE_ACCEPT) {
-            break;
-        }
-
-        gboolean valid = TRUE;
-        GHashTable *seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-        for (gint action = 0; action < ACTION_COUNT; action++) {
-            const gchar *text = gtk_entry_get_text(GTK_ENTRY(entries[action]));
-            guint key = 0;
-            GdkModifierType mods = 0;
-            if (text == NULL || text[0] == '\0') {
-                continue;
-            }
-
-            gtk_accelerator_parse(text, &key, &mods);
-            if (key == 0) {
-                show_error_dialog(app, "Invalid keybind entry found. Use a captured shortcut in each field.");
-                valid = FALSE;
-                break;
-            }
-
-            gchar *normalized = gtk_accelerator_name(key, mods);
-            if (g_hash_table_contains(seen, normalized)) {
-                show_error_dialog(app, "Duplicate keybind detected. Each shortcut must be unique.");
-                g_free(normalized);
-                valid = FALSE;
-                break;
-            }
-            g_hash_table_add(seen, normalized);
-        }
-        g_hash_table_unref(seen);
-
-        if (!valid) {
-            continue;
-        }
-
-        for (gint action = 0; action < ACTION_COUNT; action++) {
-            const gchar *text = gtk_entry_get_text(GTK_ENTRY(entries[action]));
-            g_free(app->keybinds[action]);
-            app->keybinds[action] = g_strdup(text);
-        }
-        app_save_config(app);
-        break;
-    }
-
-    gtk_widget_destroy(dialog);
-}
-
 void app_state_init(AppState *app) {
     app->window = NULL;
     app->drawing_area = NULL;
@@ -1123,6 +1119,7 @@ void app_state_init(AppState *app) {
     app->current_dir = NULL;
     app->current_name = NULL;
     app->current_path = NULL;
+    app->current_file_info = NULL;
     app->images = NULL;
     app->image_index = 0;
     app->zoom = 1.0;
@@ -1130,6 +1127,8 @@ void app_state_init(AppState *app) {
 
     app->remember_window_position = FALSE;
     app->remember_window_size = FALSE;
+    app->open_next_after_delete = FALSE;
+    app->delete_keycode = -1;
     app->startup_zoom_mode = STARTUP_ZOOM_AUTO;
 
     app->has_saved_window_position = FALSE;
@@ -1188,6 +1187,7 @@ void app_state_cleanup(AppState *app) {
     g_clear_pointer(&app->current_dir, g_free);
     g_clear_pointer(&app->current_name, g_free);
     g_clear_pointer(&app->current_path, g_free);
+    g_clear_object(&app->current_file_info);
     g_clear_pointer(&app->external_editor, g_free);
     g_clear_pointer(&app->color_copy_format, g_free);
     for (gint action = 0; action < ACTION_COUNT; action++) {
@@ -1209,6 +1209,7 @@ void app_save_config(const AppState *app) {
 
     g_key_file_set_boolean(key_file, "settings", "remember_window_position", app->remember_window_position);
     g_key_file_set_boolean(key_file, "settings", "remember_window_size", app->remember_window_size);
+    g_key_file_set_boolean(key_file, "settings", "open_next_after_delete", app->open_next_after_delete);
     g_key_file_set_string(key_file, "settings", "startup_zoom_mode", startup_mode_to_string(app->startup_zoom_mode));
     g_key_file_set_string(key_file, "settings", "external_editor", app->external_editor ? app->external_editor : "");
     g_key_file_set_string(key_file, "settings", "color_copy_format", app->color_copy_format ? app->color_copy_format : "#RRGGBB");
@@ -1403,77 +1404,180 @@ static void clamp_pan_for_zoom(AppState *app, GtkWidget *widget, gdouble zoom) {
     }
 }
 
-void app_show_settings_dialog(AppState *app) {
-    GtkWidget *dialog = gtk_dialog_new_with_buttons("Settings",
-                                                     app->window ? GTK_WINDOW(app->window) : NULL,
-                                                     GTK_DIALOG_MODAL,
-                                                     "Cancel",
-                                                     GTK_RESPONSE_CANCEL,
-                                                     "Save",
-                                                     GTK_RESPONSE_ACCEPT,
-                                                     NULL);
-    GtkWidget *content = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+static void add_section(GtkGrid *grid, gint row, const gchar *title) {
+    GtkWidget *heading = gtk_label_new(NULL);
+    g_autofree gchar *markup = g_markup_printf_escaped("<b>%s</b>", title);
+    gtk_label_set_markup(GTK_LABEL(heading), markup);
+    gtk_label_set_xalign(GTK_LABEL(heading), 0);
+    gtk_widget_set_margin_top(heading, row == 0 ? 0 : 10);
+    gtk_grid_attach(grid, heading, 0, row, 2, 1);
+}
+
+static void add_setting(GtkGrid *grid, gint row, const gchar *text, GtkWidget *control) {
+    GtkWidget *label = gtk_label_new(text);
+    gtk_label_set_xalign(GTK_LABEL(label), 0);
+    gtk_label_set_mnemonic_widget(GTK_LABEL(label), control);
+    gtk_widget_set_hexpand(control, TRUE);
+    gtk_grid_attach(grid, label, 0, row, 1, 1);
+    gtk_grid_attach(grid, control, 1, row, 1, 1);
+}
+
+static GtkWidget *settings_hint(const gchar *text) {
+    GtkWidget *label = gtk_label_new(text);
+    gtk_label_set_xalign(GTK_LABEL(label), 0);
+    gtk_style_context_add_class(gtk_widget_get_style_context(label), GTK_STYLE_CLASS_DIM_LABEL);
+    return label;
+}
+
+static GtkWidget *shortcuts_page(const AppState *app, GtkWidget **entries) {
+    GtkWidget *page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+    GtkWidget *hint = settings_hint("Select a field and press a shortcut. Backspace clears it.");
+    GtkWidget *scrolled = gtk_scrolled_window_new(NULL, NULL);
     GtkWidget *grid = gtk_grid_new();
-    GtkWidget *remember_position = gtk_check_button_new_with_label("remember window position");
-    GtkWidget *remember_size = gtk_check_button_new_with_label("remember window size");
-    GtkWidget *startup_label = gtk_label_new("startup zoom mode");
-    GtkWidget *startup_combo = gtk_combo_box_text_new();
-    GtkWidget *editor_label = gtk_label_new("external editor command");
-    GtkWidget *editor_entry = gtk_entry_new();
-    GtkWidget *color_label = gtk_label_new("copy color format (hex/rgb/rgba or template)");
-    GtkWidget *color_entry = gtk_entry_new();
-    GtkWidget *keybinds_button = gtk_button_new_with_label("custom keybinds");
 
-    gtk_grid_set_row_spacing(GTK_GRID(grid), 8);
-    gtk_grid_set_column_spacing(GTK_GRID(grid), 10);
-    gtk_container_set_border_width(GTK_CONTAINER(grid), 12);
+    gtk_container_set_border_width(GTK_CONTAINER(page), 16);
+    gtk_box_pack_start(GTK_BOX(page), hint, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(page), scrolled, TRUE, TRUE, 0);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scrolled), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_grid_set_row_spacing(GTK_GRID(grid), 6);
+    gtk_grid_set_column_spacing(GTK_GRID(grid), 24);
+    gtk_container_set_border_width(GTK_CONTAINER(grid), 4);
+    gtk_widget_set_margin_end(grid, 10);
 
-    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(remember_position), app->remember_window_position);
-    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(remember_size), app->remember_window_size);
-
-    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(startup_combo), "auto", "auto");
-    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(startup_combo), "fit", "fit");
-    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(startup_combo), "100", "100%");
-    gtk_combo_box_set_active_id(GTK_COMBO_BOX(startup_combo), startup_mode_to_string(app->startup_zoom_mode));
-
-    gtk_entry_set_text(GTK_ENTRY(editor_entry), app->external_editor ? app->external_editor : "");
-    gtk_entry_set_text(GTK_ENTRY(color_entry), app->color_copy_format ? app->color_copy_format : "#RRGGBB");
-
-    gtk_grid_attach(GTK_GRID(grid), remember_position, 0, 0, 2, 1);
-    gtk_grid_attach(GTK_GRID(grid), remember_size, 0, 1, 2, 1);
-    gtk_grid_attach(GTK_GRID(grid), startup_label, 0, 2, 1, 1);
-    gtk_grid_attach(GTK_GRID(grid), startup_combo, 1, 2, 1, 1);
-    gtk_grid_attach(GTK_GRID(grid), editor_label, 0, 3, 1, 1);
-    gtk_grid_attach(GTK_GRID(grid), editor_entry, 1, 3, 1, 1);
-    gtk_grid_attach(GTK_GRID(grid), color_label, 0, 4, 1, 1);
-    gtk_grid_attach(GTK_GRID(grid), color_entry, 1, 4, 1, 1);
-    gtk_grid_attach(GTK_GRID(grid), keybinds_button, 0, 5, 2, 1);
-
-    g_signal_connect_swapped(keybinds_button, "clicked", G_CALLBACK(show_custom_keybinds_placeholder), app);
-
-    gtk_container_add(GTK_CONTAINER(content), grid);
-    gtk_widget_show_all(dialog);
-
-    if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
-        app->remember_window_position = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(remember_position));
-        app->remember_window_size = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(remember_size));
-
-        const gchar *startup_id = gtk_combo_box_get_active_id(GTK_COMBO_BOX(startup_combo));
-        app->startup_zoom_mode = startup_mode_from_string(startup_id);
-
-        g_free(app->external_editor);
-        app->external_editor = g_strdup(gtk_entry_get_text(GTK_ENTRY(editor_entry)));
-
-        g_free(app->color_copy_format);
-        app->color_copy_format = g_strdup(gtk_entry_get_text(GTK_ENTRY(color_entry)));
-
-        if (app->remember_window_size) {
-            app->startup_zoom_mode = STARTUP_ZOOM_FIT;
-        }
-
-        app_save_config(app);
+    for (gint action = 0; action < ACTION_COUNT; action++) {
+        GtkWidget *entry = gtk_entry_new();
+        gtk_editable_set_editable(GTK_EDITABLE(entry), FALSE);
+        gtk_entry_set_alignment(GTK_ENTRY(entry), 0.5);
+        gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "Unassigned");
+        set_shortcut(entry, app->keybinds[action]);
+        g_signal_connect(entry, "key-press-event", G_CALLBACK(on_keybind_entry_key_press), NULL);
+        add_setting(GTK_GRID(grid), action, ACTION_SPECS[action].label, entry);
+        entries[action] = entry;
     }
+    gtk_container_add(GTK_CONTAINER(scrolled), grid);
+    return page;
+}
 
+static gboolean validate_shortcuts(GtkWidget **entries, GtkWindow *parent) {
+    g_autoptr(GHashTable) seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    for (gint action = 0; action < ACTION_COUNT; action++) {
+        const gchar *accel = g_object_get_data(G_OBJECT(entries[action]), "accel");
+        if (*accel == '\0') {
+            continue;
+        }
+        guint key = 0;
+        GdkModifierType mods = 0;
+        gtk_accelerator_parse(accel, &key, &mods);
+        gchar *normalized = gtk_accelerator_name(key, mods);
+        const gchar *other = g_hash_table_lookup(seen, normalized);
+        if (key == 0 || other != NULL) {
+            GtkWidget *dialog = gtk_message_dialog_new(parent, GTK_DIALOG_MODAL, GTK_MESSAGE_ERROR,
+                GTK_BUTTONS_OK, "Choose a different shortcut for “%s”.", ACTION_SPECS[action].label);
+            if (other != NULL) {
+                gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog),
+                    "This shortcut is already assigned to “%s”.", other);
+            }
+            gtk_dialog_run(GTK_DIALOG(dialog));
+            gtk_widget_destroy(dialog);
+            g_free(normalized);
+            gtk_widget_grab_focus(entries[action]);
+            return FALSE;
+        }
+        g_hash_table_insert(seen, normalized, (gpointer)ACTION_SPECS[action].label);
+    }
+    return TRUE;
+}
+
+static void on_remember_size_toggled(GtkToggleButton *button, gpointer user_data) {
+    GtkComboBox *zoom = GTK_COMBO_BOX(user_data);
+    gboolean remember = gtk_toggle_button_get_active(button);
+    if (remember) {
+        gtk_combo_box_set_active_id(zoom, "fit");
+    }
+    gtk_widget_set_sensitive(GTK_WIDGET(zoom), !remember);
+}
+
+void app_show_settings_dialog(AppState *app) {
+    GtkWidget *dialog = gtk_dialog_new_with_buttons("Settings", GTK_WINDOW(app->window),
+        GTK_DIALOG_MODAL, "_Cancel", GTK_RESPONSE_CANCEL, "_Save", GTK_RESPONSE_ACCEPT, NULL);
+    GtkWidget *content = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+    GtkNotebook *tabs = GTK_NOTEBOOK(gtk_notebook_new());
+    GtkGrid *grid = GTK_GRID(gtk_grid_new());
+    GtkWidget *remember = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 18);
+    GtkWidget *position = gtk_check_button_new_with_label("Position");
+    GtkWidget *size = gtk_check_button_new_with_label("Size");
+    GtkWidget *zoom = gtk_combo_box_text_new();
+    GtkWidget *after_delete = gtk_combo_box_text_new();
+    GtkWidget *editor = gtk_entry_new();
+    GtkWidget *color = gtk_combo_box_text_new_with_entry();
+    GtkEntry *format = GTK_ENTRY(gtk_bin_get_child(GTK_BIN(color)));
+    GtkWidget *entries[ACTION_COUNT];
+
+    gtk_window_set_default_size(GTK_WINDOW(dialog), 480, -1);
+    gtk_container_set_border_width(GTK_CONTAINER(dialog), 8);
+    gtk_container_set_border_width(GTK_CONTAINER(grid), 18);
+    gtk_grid_set_row_spacing(grid, 10);
+    gtk_grid_set_column_spacing(grid, 24);
+    gtk_box_pack_start(GTK_BOX(content), GTK_WIDGET(tabs), TRUE, TRUE, 6);
+    gtk_notebook_append_page(tabs, GTK_WIDGET(grid), gtk_label_new("General"));
+    gtk_notebook_append_page(tabs, shortcuts_page(app, entries), gtk_label_new("Shortcuts"));
+
+    add_section(grid, 0, "Window");
+    gtk_box_pack_start(GTK_BOX(remember), position, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(remember), size, FALSE, FALSE, 0);
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(position), app->remember_window_position);
+    add_setting(grid, 1, "Remember", remember);
+
+    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(zoom), "auto", "Automatic");
+    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(zoom), "fit", "Fit to window");
+    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(zoom), "100", "100%");
+    gtk_combo_box_set_active_id(GTK_COMBO_BOX(zoom), startup_mode_to_string(app->startup_zoom_mode));
+    g_signal_connect(size, "toggled", G_CALLBACK(on_remember_size_toggled), zoom);
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(size), app->remember_window_size);
+    gtk_widget_set_tooltip_text(size, "Fit images to the saved window size.");
+    add_setting(grid, 2, "Startup zoom", zoom);
+
+    add_section(grid, 3, "Deleting images");
+    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(after_delete), "quit", "Quit");
+    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(after_delete), "next", "Open next image");
+    gtk_combo_box_set_active_id(GTK_COMBO_BOX(after_delete), app->open_next_after_delete ? "next" : "quit");
+    add_setting(grid, 4, "After deleting", after_delete);
+    gtk_grid_attach(grid, settings_hint("Files go to Trash. If there’s no next image, Preditor quits."), 0, 5, 2, 1);
+
+    add_section(grid, 6, "Tools");
+    gtk_entry_set_placeholder_text(GTK_ENTRY(editor), "System default");
+    gtk_entry_set_text(GTK_ENTRY(editor), app->external_editor);
+    gtk_widget_set_tooltip_text(editor, "Enter a command. Use %f for the image path or leave it out to append the path.");
+    add_setting(grid, 7, "External editor", editor);
+
+    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(color), "hex");
+    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(color), "rgb");
+    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(color), "rgba");
+    gtk_entry_set_text(format, app->color_copy_format);
+    gtk_widget_set_tooltip_text(color, "Choose a preset or enter a template using {r}, {g}, {b}, {a} or {hex}.");
+    add_setting(grid, 8, "Copy color as", color);
+
+    gtk_widget_show_all(dialog);
+    while (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
+        if (!validate_shortcuts(entries, GTK_WINDOW(dialog))) {
+            gtk_notebook_set_current_page(tabs, 1);
+            continue;
+        }
+        app->remember_window_position = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(position));
+        app->remember_window_size = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(size));
+        app->startup_zoom_mode = startup_mode_from_string(gtk_combo_box_get_active_id(GTK_COMBO_BOX(zoom)));
+        app->open_next_after_delete = g_strcmp0(gtk_combo_box_get_active_id(GTK_COMBO_BOX(after_delete)), "next") == 0;
+        g_free(app->external_editor);
+        app->external_editor = g_strdup(gtk_entry_get_text(GTK_ENTRY(editor)));
+        g_free(app->color_copy_format);
+        app->color_copy_format = g_strdup(gtk_entry_get_text(format));
+        for (gint action = 0; action < ACTION_COUNT; action++) {
+            g_free(app->keybinds[action]);
+            app->keybinds[action] = g_strdup(g_object_get_data(G_OBJECT(entries[action]), "accel"));
+        }
+        app_save_config(app);
+        break;
+    }
     gtk_widget_destroy(dialog);
 }
 
@@ -1750,10 +1854,33 @@ gboolean app_on_key_press(GtkWidget *widget, GdkEventKey *event, gpointer user_d
 
     for (gint action = 0; action < ACTION_COUNT; action++) {
         if (keybind_matches_event((AppAction)action, app->keybinds[action], event)) {
+            if (action == ACTION_DELETE) {
+                if (app->delete_keycode != -1) {
+                    return TRUE;
+                }
+                app->delete_keycode = event->hardware_keycode;
+            }
             return perform_action(app, (AppAction)action);
         }
     }
 
+    return FALSE;
+}
+
+static gboolean on_key_release(GtkWidget *widget, GdkEventKey *event, gpointer user_data) {
+    (void)widget;
+    AppState *app = user_data;
+    if (event->hardware_keycode == app->delete_keycode) {
+        app->delete_keycode = -1;
+    }
+    return FALSE;
+}
+
+static gboolean on_focus_out(GtkWidget *widget, GdkEventFocus *event, gpointer user_data) {
+    (void)widget;
+    (void)event;
+    AppState *app = user_data;
+    app->delete_keycode = -1;
     return FALSE;
 }
 
@@ -1781,6 +1908,8 @@ void app_on_window_destroy(GtkWidget *widget, gpointer user_data) {
 }
 
 void app_attach_window(AppState *app) {
+    g_signal_connect(app->window, "key-release-event", G_CALLBACK(on_key_release), app);
+    g_signal_connect(app->window, "focus-out-event", G_CALLBACK(on_focus_out), app);
     set_window_title(app);
     apply_open_policy(app, TRUE, TRUE);
 }

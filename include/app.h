@@ -37,6 +37,7 @@ typedef enum {
     ACTION_EXPORT_ENTER,
     ACTION_EXPORT_KP_ENTER,
     ACTION_SAVE_OVERWRITE,
+    ACTION_DELETE,
     ACTION_COUNT
 } AppAction;
 
@@ -50,6 +51,7 @@ typedef struct {
     gchar *current_dir;
     gchar *current_name;
     gchar *current_path;
+    GFileInfo *current_file_info;
 
     GPtrArray *images;
     guint image_index;
@@ -59,6 +61,8 @@ typedef struct {
 
     gboolean remember_window_position;
     gboolean remember_window_size;
+    gboolean open_next_after_delete;
+    gint delete_keycode;
     StartupZoomMode startup_zoom_mode;
 
     gboolean has_saved_window_position;

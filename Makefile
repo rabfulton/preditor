@@ -14,7 +14,7 @@ BINDIR := $(DESTDIR)$(PREFIX)/bin
 APPDIR := $(DESTDIR)$(PREFIX)/share/applications
 DOCDIR := $(DESTDIR)$(PREFIX)/share/doc/preditor
 
-.PHONY: all clean debug release install
+.PHONY: all clean debug release install test
 
 all: $(TARGET)
 
@@ -29,6 +29,12 @@ debug: clean all
 
 release: CFLAGS += -O2 -DNDEBUG
 release: clean all
+
+test: src/app.o
+	@set -e; dir=$$(mktemp -d); \
+	trap 'rm -rf "$$dir"' EXIT; \
+	$(CC) $(CFLAGS) $(CPPFLAGS) -o "$$dir/test-delete" tests/delete.c src/app.o $(LDFLAGS); \
+	TMPDIR="$$dir" "$$dir/test-delete"
 
 install: $(TARGET)
 	install -Dm755 $(TARGET) $(BINDIR)/preditor
